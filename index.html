@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>GeoSheet</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body, html { height: 100%; margin: 0; }
+    #map { width: 100%; height: 100vh; }
+
+    #loading {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      background: rgba(255,255,255,0.8);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: sans-serif;
+      font-size: 1.2em;
+      color: #333;
+      z-index: 1000;
+    }
+
+    .spinner {
+      border: 6px solid #f3f3f3;
+      border-top: 6px solid #3498db;
+      border-radius: 50%;
+      width: 50px;
+      height: 50px;
+      animation: spin 1s linear infinite;
+      margin-right: 10px;
+    }
+
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="loading">
+    <div class="spinner"></div>
+    <div>Loading map data...</div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://npmcdn.com/csv2geojson@latest/csv2geojson.js"></script>
+
+  <script>
+  function getSheetAndGid() {
+    const param = new URLSearchParams(window.location.search).get("data");
+    if (!param) throw new Error("Missing 'data' parameter in URL (format: sheetID:GID)");
+    const [ sheet, gid ] = param.split(":", 2);
+    return { sheet, gid: gid || "0" };
+  }
+
+  function prepareDataConfig() {
+    const { sheet, gid } = getSheetAndGid();
+    const src = `https://docs.google.com/spreadsheets/d/e/${sheet}/pub?gid=${gid}&single=true&output=csv`;
+    console.log('URL: ' + src)
+    return { type: "csv", url: src };
+  }
+
+  function handleEachFeature(feature, layer) {
+    const props = feature.properties;
+    let popupContent = "";
+    for (const key in props) {
+      if (props.hasOwnProperty(key)) {
+        popupContent += `<strong>${key}:</strong> ${props[key]}<br>`;
+      }
+    }
+    layer.bindPopup(popupContent);
+  }
+
+  function handlePointToLayer(feature, latlng) {
+    const iconUrl = feature.properties._icon;
+    if (iconUrl) {
+      return L.marker(latlng, {
+        icon: L.icon({
+          iconUrl,
+          iconSize: [32, 32],
+          iconAnchor: [16, 32],
+          popupAnchor: [0, -32]
+        })
+      });
+    }
+    return L.marker(latlng);
+  }
+
+  async function loadData(source) {
+    const res = await fetch(source.url, { redirect: "follow" });
+    if (!res.ok) throw new Error("Failed to fetch data: " + res.statusText);
+
+    if (source.type === "csv") {
+      const csvText = await res.text();
+      return new Promise((resolve, reject) => {
+        csv2geojson.csv2geojson(
+          csvText,
+          { latfield: "_lat", lonfield: "_lng", delimiter: "," },
+          (err, data) => err ? reject(err) : resolve(data)
+        );
+      });
+    } else if (source.type === "geojson") {
+      return await res.json();
+    } else {
+      throw new Error("Unsupported source type: " + source.type);
+    }
+  }
+
+  const map = L.map("map").setView([23.6978, 120.9605], 7);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors",
+  }).addTo(map);
+
+  const loadingEl = document.getElementById("loading");
+  const showLoading = () => loadingEl.style.display = "flex";
+  const hideLoading = () => loadingEl.style.display = "none";
+
+  const config = prepareDataConfig();
+  showLoading();
+
+  loadData(config)
+    .then(geojson => {
+      if (!geojson.features || geojson.features.length === 0) {
+        alert("No features found in this sheet!");
+        return;
+      }
+      const layer = L.geoJSON(geojson, {
+        onEachFeature: handleEachFeature,
+        pointToLayer: handlePointToLayer
+      }).addTo(map);
+
+      const bounds = layer.getBounds();
+      if (bounds.isValid()) map.fitBounds(bounds.pad(0.1));
+    })
+    .catch(err => {
+      console.error(err);
+      alert("Failed to load CSV. Make sure your Google Sheet is published to web.");
+    })
+    .finally(hideLoading);
+  </script>
+</body>
+</html>
